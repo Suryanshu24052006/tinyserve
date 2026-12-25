@@ -98,3 +98,31 @@ def test_chunked_prefill_respects_budget_and_puts_decodes_first(ours):
     assert batch[0] == (a, 1)  # decode goes first ...
     assert batch[1] == (b, 7)  # ... and the 30-token prompt gets the 7 tokens left
     assert sum(n for _, n in batch) <= 8
+
+
+# ---- milestone 5: preemption ------------------------------------------------
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+@pytest.mark.parametrize("mode", ["recompute", "swap", "none"])
+def test_preemption_keeps_output_identical(ours, expected, mode, chunked):
+    """A pool of 12 blocks x 8 slots cannot hold 12 requests of up to 70 tokens,
+    so with preemption on, sequences get evicted and resumed many times."""
+    sched = SchedulerConfig(max_num_batched_tokens=128, chunked_prefill=chunked, preemption=mode)
+    cfg = EngineConfig(block_size=8, num_gpu_blocks=12, num_cpu_blocks=64, scheduler=sched)
+    eng, seqs = _run(ours, expected, cfg, stagger=False)
+    s = eng.scheduler
+    if mode == "none":
+        assert s.num_preemptions == 0
+    else:
+        assert s.num_preemptions > 0
+    if mode == "swap":
+        assert s.num_swaps > 0
+        assert eng.cache.cpu_allocator.num_allocated == 0, "CPU blocks leaked"
+
+
+def test_swap_falls_back_to_recompute_without_cpu_space(ours, expected):
+    sched = SchedulerConfig(max_num_batched_tokens=128, preemption="swap")
+    cfg = EngineConfig(block_size=8, num_gpu_blocks=12, num_cpu_blocks=0, scheduler=sched)
+    eng, _ = _run(ours, expected, cfg, stagger=False)
+    assert eng.scheduler.num_preemptions > 0 and eng.scheduler.num_swaps == 0
