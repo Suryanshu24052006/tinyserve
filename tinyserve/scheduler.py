@@ -24,6 +24,10 @@ from tinyserve.sequence import SeqStatus, Sequence
 class SchedulerConfig:
     max_num_seqs: int = 64  # cap on concurrently running sequences
     max_num_batched_tokens: int = 2048  # token budget of one forward pass
+    # Sarathi-Serve (Agrawal et al., OSDI 2024): split long prompts into chunks
+    # that fill whatever budget the decodes leave. A 2000-token prefill then no
+    # longer stalls every running decode for a whole long step.
+    chunked_prefill: bool = False
 
 
 class Scheduler:
@@ -37,7 +41,7 @@ class Scheduler:
     def add(self, seq: Sequence) -> None:
         if blocks_needed(seq.max_len, self.cache.block_size) > self.alloc.num_blocks:
             raise ValueError(f"request needs more KV blocks than the whole pool ({seq})")
-        if seq.prompt_len > self.cfg.max_num_batched_tokens:
+        if not self.cfg.chunked_prefill and seq.prompt_len > self.cfg.max_num_batched_tokens:
             raise ValueError("prompt longer than max_num_batched_tokens")
         self.waiting.append(seq)
 
@@ -65,24 +69,31 @@ class Scheduler:
         )
         return self.alloc.num_free - promised
 
+    def _chunk(self, seq: Sequence, budget: int) -> int:
+        """Tokens of `seq` to run this step: all remaining, a budget-sized chunk, or 0."""
+        if self.cfg.chunked_prefill:
+            return min(seq.num_remaining, budget)
+        return seq.num_remaining if seq.num_remaining <= budget else 0
+
     def schedule(self) -> list[tuple[Sequence, int]]:
         """Returns (sequence, number of tokens to run) for this step."""
         budget = self.cfg.max_num_batched_tokens
         batch: list[tuple[Sequence, int]] = []
-        for seq in self.running:
-            n = seq.num_remaining  # 1 in steady decode
-            if n > budget:
+        # Decodes first (Sarathi's "stall-free" order): they are 1 token each and
+        # every step they wait adds directly to inter-token latency. Unfinished
+        # chunked prefills come second.
+        order = sorted(self.running, key=lambda s: s.num_remaining > 1)
+        for seq in order:
+            n = self._chunk(seq, budget)
+            if n == 0:
                 break
             self._grow(seq, n)
             batch.append((seq, n))
             budget -= n
         while self.waiting and len(self.running) < self.cfg.max_num_seqs:
             seq = self.waiting[0]
-            n = seq.num_remaining
-            if (
-                n > budget
-                or blocks_needed(seq.max_len, self.cache.block_size) > self._reserved_free()
-            ):
+            n = self._chunk(seq, budget)
+            if n == 0 or blocks_needed(seq.max_len, self.cache.block_size) > self._reserved_free():
                 break  # FCFS: do not let later, smaller requests jump the queue
             self.waiting.popleft()
             seq.status = SeqStatus.RUNNING

@@ -77,3 +77,24 @@ def test_oversized_request_rejected(ours):
     eng = LLMEngine(ours, EngineConfig(block_size=8, num_gpu_blocks=2))
     with pytest.raises(ValueError):
         eng.add_request(Sequence([1] * 10, SamplingParams(max_new_tokens=10)))
+
+
+# ---- milestone 4: chunked prefill -------------------------------------------
+
+
+@pytest.mark.parametrize("budget", [5, 16, 33])
+def test_chunked_prefill_matches(ours, expected, budget):
+    sched = SchedulerConfig(max_num_batched_tokens=budget, chunked_prefill=True)
+    _run(ours, expected, EngineConfig(block_size=8, num_gpu_blocks=256, scheduler=sched))
+
+
+def test_chunked_prefill_respects_budget_and_puts_decodes_first(ours):
+    sched = SchedulerConfig(max_num_batched_tokens=8, chunked_prefill=True)
+    eng = LLMEngine(ours, EngineConfig(block_size=8, num_gpu_blocks=64, scheduler=sched))
+    a = eng.add_request(Sequence([1, 2, 3], SamplingParams(max_new_tokens=20, ignore_eos=True)))
+    eng.step()  # a: prefill done, now decoding
+    b = eng.add_request(Sequence(list(range(30)), SamplingParams(max_new_tokens=2)))
+    batch = eng.scheduler.schedule()
+    assert batch[0] == (a, 1)  # decode goes first ...
+    assert batch[1] == (b, 7)  # ... and the 30-token prompt gets the 7 tokens left
+    assert sum(n for _, n in batch) <= 8
