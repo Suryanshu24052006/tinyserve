@@ -14,6 +14,10 @@ from pathlib import Path
 import pytest
 import torch
 
+# No GPU: run Triton kernels in the interpreter. Must be set before triton is imported.
+if not torch.cuda.is_available():
+    os.environ.setdefault("TRITON_INTERPRET", "1")
+
 
 def pytest_collection_modifyitems(config, items):
     skip_gpu = pytest.mark.skip(reason="no CUDA device")

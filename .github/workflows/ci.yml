@@ -21,5 +21,7 @@ jobs:
         run: |
           ruff check .
           ruff format --check .
-      - name: Test (GPU and real-weight tests skip themselves)
+      - name: Test (Triton kernels run in its CPU interpreter; GPU and real-weight tests skip)
+        env:
+          TRITON_INTERPRET: "1"
         run: pytest -q -m "not gpu and not weights"
