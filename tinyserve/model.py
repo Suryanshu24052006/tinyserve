@@ -4,12 +4,22 @@ Module and parameter names deliberately mirror the Hugging Face checkpoint
 ("model.layers.3.self_attn.q_proj.weight", ...), so loading is a single
 strict load_state_dict: any missing or unexpected tensor is an error.
 
-Shape legend used in comments:
-  B batch, T new tokens this call, S total tokens in the cache (past + new),
-  H hidden size, nh query heads, nkv KV heads, g = nh // nkv, d head_dim, V vocab.
+The model works on a *flat* list of N tokens that may belong to different
+sequences (that is what continuous batching needs). Everything except attention
+is per-token, so it does not care which sequence a token came from. Attention
+is delegated to an "attention context" that knows the sequence boundaries and
+where the KV cache lives:
+
+  ContiguousContext  milestone 1: B equal-length sequences, contiguous cache
+  PagedContext       milestone 2+: any mix of sequences, paged cache
+
+Shape legend: N flat tokens, H hidden, nh query heads, nkv KV heads,
+g = nh // nkv, d head_dim, V vocab, S cached tokens.
 """
 
 from __future__ import annotations
+
+from typing import Protocol
 
 import torch
 import torch.nn.functional as F
@@ -22,16 +32,26 @@ from tinyserve.kv_cache import ContiguousKVCache
 class RMSNorm(nn.Module):
     """y = w * x / sqrt(mean(x^2) + eps). Statistics in fp32, as HF does."""
 
+    use_triton = False  # flipped by QwenForCausalLM.enable_triton()
+
     def __init__(self, dim: int, eps: float):
         super().__init__()
         self.weight = nn.Parameter(torch.ones(dim))
         self.eps = eps
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        in_dtype = x.dtype
-        x32 = x.float()
-        x32 = x32 * torch.rsqrt(x32.pow(2).mean(-1, keepdim=True) + self.eps)
-        return self.weight * x32.to(in_dtype)
+        if self.use_triton and x.is_cuda:
+            from tinyserve.kernels.rmsnorm import rmsnorm
+
+            return rmsnorm(x, self.weight, self.eps)
+        return rmsnorm_reference(x, self.weight, self.eps)
+
+
+def rmsnorm_reference(x: torch.Tensor, w: torch.Tensor, eps: float) -> torch.Tensor:
+    in_dtype = x.dtype
+    x32 = x.float()
+    x32 = x32 * torch.rsqrt(x32.pow(2).mean(-1, keepdim=True) + eps)
+    return w * x32.to(in_dtype)
 
 
 class RopeCache:
@@ -51,7 +71,9 @@ class RopeCache:
         self.max_seq_len = max_seq_len
 
     def get(self, positions: torch.Tensor, dtype: torch.dtype) -> tuple[torch.Tensor, torch.Tensor]:
-        """positions [B, T] -> cos, sin [B, 1, T, d] (the 1 broadcasts over heads)."""
+        """positions [N] -> cos, sin [N, 1, d] (the 1 broadcasts over heads)."""
+        # No bounds check here: it would force a GPU->CPU sync on every forward.
+        # The engine checks sequence lengths against max_seq_len up front instead.
         cos = self.cos[positions].unsqueeze(1)
         sin = self.sin[positions].unsqueeze(1)
         return cos.to(dtype), sin.to(dtype)
@@ -79,7 +101,7 @@ def attention_reference(
     B, nh, T, d = q.shape
     nkv, S = k.shape[1], k.shape[2]
     g = nh // nkv
-    qg = q.view(B, nkv, g, T, d)
+    qg = q.reshape(B, nkv, g, T, d)
     scores = (qg @ k.unsqueeze(2).transpose(-1, -2)).float() * d**-0.5  # [B, nkv, g, T, S]
     q_pos = torch.arange(start_pos, start_pos + T, device=q.device)[:, None]
     k_pos = torch.arange(S, device=q.device)[None, :]
@@ -87,6 +109,30 @@ def attention_reference(
     probs = scores.softmax(dim=-1).to(v.dtype)
     out = probs @ v.unsqueeze(2)  # [B, nkv, g, T, d]
     return out.reshape(B, nh, T, d)
+
+
+class AttentionContext(Protocol):
+    def attend(self, layer: int, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
+        """q [N, nh, d], k/v [N, nkv, d] (RoPE applied) -> [N, nh, d]. Also stores k, v."""
+        ...
+
+
+class ContiguousContext:
+    """Milestone-1 attention: B sequences of the same length T, all starting at start_pos."""
+
+    def __init__(self, B: int, T: int, start_pos: int, cache: ContiguousKVCache | None):
+        if cache is None and start_pos != 0:
+            raise ValueError("start_pos > 0 needs a KV cache holding the earlier tokens")
+        self.B, self.T, self.start_pos, self.cache = B, T, start_pos, cache
+
+    def attend(self, layer, q, k, v):
+        B, T = self.B, self.T
+        q, k, v = (t.view(B, T, t.shape[1], t.shape[2]).transpose(1, 2) for t in (q, k, v))
+        if self.cache is not None:
+            # Cache K *after* RoPE: a past key's position never changes, so rotate it once.
+            k, v = self.cache.update(layer, self.start_pos, k, v)  # -> [B, nkv, S, d]
+        out = attention_reference(q, k, v, self.start_pos)  # [B, nh, T, d]
+        return out.transpose(1, 2).reshape(B * T, out.shape[1], out.shape[3])
 
 
 class Attention(nn.Module):
@@ -103,27 +149,16 @@ class Attention(nn.Module):
             self.q_norm = RMSNorm(self.d, cfg.rms_norm_eps)
             self.k_norm = RMSNorm(self.d, cfg.rms_norm_eps)
 
-    def forward(
-        self,
-        x: torch.Tensor,  # [B, T, H]
-        cos: torch.Tensor,
-        sin: torch.Tensor,
-        start_pos: int,
-        kv_cache: ContiguousKVCache | None,
-    ) -> torch.Tensor:
-        B, T, _ = x.shape
-        q = self.q_proj(x).view(B, T, self.nh, self.d)
-        k = self.k_proj(x).view(B, T, self.nkv, self.d)
-        v = self.v_proj(x).view(B, T, self.nkv, self.d)
+    def forward(self, x: torch.Tensor, cos, sin, ctx: AttentionContext) -> torch.Tensor:
+        N = x.shape[0]  # x [N, H]
+        q = self.q_proj(x).view(N, self.nh, self.d)
+        k = self.k_proj(x).view(N, self.nkv, self.d)
+        v = self.v_proj(x).view(N, self.nkv, self.d)
         if self.qk_norm:  # Qwen3: per-head RMSNorm, before RoPE
             q, k = self.q_norm(q), self.k_norm(k)
-        q, k, v = q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)  # [B, heads, T, d]
         q, k = apply_rope(q, cos, sin), apply_rope(k, cos, sin)
-        if kv_cache is not None:
-            # Cache K *after* RoPE: a past key's position never changes, so rotate it once.
-            k, v = kv_cache.update(self.layer_idx, start_pos, k, v)  # -> [B, nkv, S, d]
-        out = attention_reference(q, k, v, start_pos)  # [B, nh, T, d]
-        return self.o_proj(out.transpose(1, 2).reshape(B, T, self.nh * self.d))
+        out = ctx.attend(self.layer_idx, q, k, v)  # [N, nh, d]
+        return self.o_proj(out.reshape(N, self.nh * self.d))
 
 
 class MLP(nn.Module):
@@ -149,8 +184,8 @@ class DecoderLayer(nn.Module):
         self.post_attention_layernorm = RMSNorm(cfg.hidden_size, cfg.rms_norm_eps)
         self.mlp = MLP(cfg)
 
-    def forward(self, x, cos, sin, start_pos, kv_cache):
-        x = x + self.self_attn(self.input_layernorm(x), cos, sin, start_pos, kv_cache)
+    def forward(self, x, cos, sin, ctx):
+        x = x + self.self_attn(self.input_layernorm(x), cos, sin, ctx)
         return x + self.mlp(self.post_attention_layernorm(x))
 
 
@@ -176,6 +211,12 @@ class QwenForCausalLM(nn.Module):
     def init_rope(self, max_seq_len: int, device: torch.device) -> None:
         self.rope = RopeCache(self.cfg.head_dim, self.cfg.rope_theta, max_seq_len, device)
 
+    def enable_triton(self, on: bool = True) -> None:
+        """Route every RMSNorm through the fused Triton kernel (CUDA tensors only)."""
+        for m in self.modules():
+            if isinstance(m, RMSNorm):
+                m.use_triton = on
+
     @property
     def device(self) -> torch.device:
         return self.model.embed_tokens.weight.device
@@ -184,6 +225,30 @@ class QwenForCausalLM(nn.Module):
     def dtype(self) -> torch.dtype:
         return self.model.embed_tokens.weight.dtype
 
+    def forward_flat(
+        self,
+        input_ids: torch.Tensor,  # [N]
+        positions: torch.Tensor,  # [N], absolute position of each token in its sequence
+        ctx: AttentionContext,
+        logits_idx: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Returns logits [N, V], or only for the rows in logits_idx.
+
+        logits_idx matters: the vocab projection is H x V = 1024 x 151936 per
+        token. During a prefill only the last token's logits are ever used.
+        """
+        assert self.rope is not None, "call init_rope() first"
+        cos, sin = self.rope.get(positions, self.dtype)
+        x = self.model.embed_tokens(input_ids)
+        for layer in self.model.layers:
+            x = layer(x, cos, sin, ctx)
+        if logits_idx is not None:
+            x = x[logits_idx]
+        x = self.model.norm(x)
+        if self.cfg.tie_word_embeddings:  # output projection reuses the embedding matrix
+            return F.linear(x, self.model.embed_tokens.weight)
+        return self.lm_head(x)
+
     def forward(
         self,
         input_ids: torch.Tensor,  # [B, T]
@@ -191,25 +256,12 @@ class QwenForCausalLM(nn.Module):
         kv_cache: ContiguousKVCache | None = None,
         last_only: bool = False,
     ) -> torch.Tensor:
-        """Returns logits [B, T, V] (or [B, 1, V] if last_only).
-
-        With kv_cache=None the call must start at position 0 and attends only to
-        input_ids itself. last_only skips the vocab projection for all but the
-        last token: during prefill that projection would cost T x H x V FLOPs.
-        """
-        assert self.rope is not None, "call init_rope() first"
-        if kv_cache is None and start_pos != 0:
-            raise ValueError("start_pos > 0 needs a KV cache holding the earlier tokens")
+        """Milestone-1 interface: logits [B, T, V] (or [B, 1, V] if last_only)."""
         B, T = input_ids.shape
-        positions = torch.arange(start_pos, start_pos + T, device=input_ids.device).expand(B, T)
-        cos, sin = self.rope.get(positions, self.dtype)
-
-        x = self.model.embed_tokens(input_ids)
-        for layer in self.model.layers:
-            x = layer(x, cos, sin, start_pos, kv_cache)
+        ctx = ContiguousContext(B, T, start_pos, kv_cache)
+        positions = torch.arange(start_pos, start_pos + T, device=input_ids.device).repeat(B)
+        idx = None
         if last_only:
-            x = x[:, -1:]
-        x = self.model.norm(x)
-        if self.cfg.tie_word_embeddings:  # output projection reuses the embedding matrix
-            return F.linear(x, self.model.embed_tokens.weight)
-        return self.lm_head(x)
+            idx = torch.arange(B, device=input_ids.device) * T + (T - 1)
+        logits = self.forward_flat(input_ids.reshape(-1), positions, ctx, idx)
+        return logits.view(B, 1 if last_only else T, -1)
