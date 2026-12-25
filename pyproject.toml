@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tinyserve"
+version = "0.1.0"
+description = "A minimal LLM inference engine written from scratch"
+requires-python = ">=3.11"
+dependencies = [
+    "torch>=2.3",
+    "safetensors>=0.4",   # reading the HF weight files
+    "tokenizers>=0.19",   # HF's BPE tokenizer (tokenisation is out of scope)
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "ruff>=0.6",
+    "transformers>=4.51",  # tests only: the reference implementation (Qwen3 needs 4.51)
+    "huggingface_hub>=0.23",  # scripts/download_weights.py
+]
+
+[tool.setuptools.packages.find]
+include = ["tinyserve*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "gpu: needs a CUDA device (skipped automatically without one)",
+    "weights: needs the real checkpoint in $TINYSERVE_MODEL_DIR",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM"]
+ignore = ["E741"]  # single-letter shape names (B, T, S, d) are clearer here
