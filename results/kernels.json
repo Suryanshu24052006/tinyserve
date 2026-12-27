@@ -1,0 +1,150 @@
+{
+  "gpu_before": {
+    "name": "NVIDIA GeForce RTX 4050 Laptop GPU",
+    "clocks.sm": "210",
+    "clocks.mem": "810",
+    "clocks.max.sm": "3105",
+    "temperature.gpu": "49",
+    "power.draw": "3.66"
+  },
+  "warmup": 10,
+  "runs": 100,
+  "kernels": [
+    {
+      "name": "rmsnorm_torch",
+      "shape": [
+        4096,
+        1024
+      ],
+      "ms": 0.5550079941749573,
+      "bytes": 16779264,
+      "flops": 16777216,
+      "gbps": 30.23247264202578,
+      "gflops": 30.228782605086685
+    },
+    {
+      "name": "rmsnorm_triton",
+      "shape": [
+        4096,
+        1024
+      ],
+      "ms": 0.1902559995651245,
+      "bytes": 16779264,
+      "flops": 16777216,
+      "gbps": 88.19308741039974,
+      "gflops": 88.18232296667821
+    },
+    {
+      "name": "paged_attn_torch_gather",
+      "shape": {
+        "batch": 16,
+        "ctx": 1024,
+        "block_size": 16
+      },
+      "ms": 7.253679990768433,
+      "bytes": 67108864,
+      "flops": 134217728,
+      "gbps": 9.251699011454557,
+      "gflops": 18.503398022909114
+    },
+    {
+      "name": "paged_attn_triton",
+      "shape": {
+        "batch": 16,
+        "ctx": 1024,
+        "block_size": 16
+      },
+      "ms": 0.4832960069179535,
+      "bytes": 67108864,
+      "flops": 134217728,
+      "gbps": 138.856649008881,
+      "gflops": 277.713298017762
+    },
+    {
+      "name": "paged_attn_torch_gather",
+      "shape": {
+        "batch": 32,
+        "ctx": 2048,
+        "block_size": 16
+      },
+      "ms": 13.500144004821777,
+      "bytes": 268435456,
+      "flops": 536870912,
+      "gbps": 19.88389574986195,
+      "gflops": 39.7677914997239
+    },
+    {
+      "name": "paged_attn_triton",
+      "shape": {
+        "batch": 32,
+        "ctx": 2048,
+        "block_size": 16
+      },
+      "ms": 1.7023359537124634,
+      "bytes": 268435456,
+      "flops": 536870912,
+      "gbps": 157.68653385637217,
+      "gflops": 315.37306771274433
+    },
+    {
+      "name": "paged_attn_torch_gather",
+      "shape": {
+        "batch": 64,
+        "ctx": 512,
+        "block_size": 16
+      },
+      "ms": 29.773856163024902,
+      "bytes": 134217728,
+      "flops": 268435456,
+      "gbps": 4.507905434388451,
+      "gflops": 9.015810868776901
+    },
+    {
+      "name": "paged_attn_triton",
+      "shape": {
+        "batch": 64,
+        "ctx": 512,
+        "block_size": 16
+      },
+      "ms": 0.9799680113792419,
+      "bytes": 134217728,
+      "flops": 268435456,
+      "gbps": 136.96133592268708,
+      "gflops": 273.92267184537417
+    },
+    {
+      "name": "paged_attn_torch_gather",
+      "shape": {
+        "batch": 32,
+        "ctx": 2048,
+        "block_size": 32
+      },
+      "ms": 13.527023792266846,
+      "bytes": 268435456,
+      "flops": 536870912,
+      "gbps": 19.844384110084857,
+      "gflops": 39.68876822016971
+    },
+    {
+      "name": "paged_attn_triton",
+      "shape": {
+        "batch": 32,
+        "ctx": 2048,
+        "block_size": 32
+      },
+      "ms": 1.866208016872406,
+      "bytes": 268435456,
+      "flops": 536870912,
+      "gbps": 143.84005082663467,
+      "gflops": 287.68010165326933
+    }
+  ],
+  "gpu_after": {
+    "name": "NVIDIA GeForce RTX 4050 Laptop GPU",
+    "clocks.sm": "2760",
+    "clocks.mem": "8201",
+    "clocks.max.sm": "3105",
+    "temperature.gpu": "54",
+    "power.draw": "44.60"
+  }
+}

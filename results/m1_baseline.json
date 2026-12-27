@@ -1,0 +1,12 @@
+{
+  "device": "NVIDIA GeForce RTX 4050 Laptop GPU",
+  "dtype": "torch.bfloat16",
+  "torch": "2.14.1+cu126",
+  "prompt_tokens": 11,
+  "new_tokens": 128,
+  "runs": 5,
+  "prefill_ms_median": 43.5,
+  "decode_tokens_per_s": 22.6,
+  "kv_bytes_per_token": 114688,
+  "sample_output": " The answer should be in the form of a sentence. The answer should be in the form of a sentence. The answer should be in the form of a sentence. The answer should be in the form of a sentence. The answer should be"
+}

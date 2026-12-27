@@ -115,4 +115,5 @@ def test_analyze_and_report_on_synthetic_sweep(tmp_path):
     update_readme(readme, tmp_path)
     text = readme.read_text(encoding="utf-8")
     assert "old" not in text and "Best configuration per arrival rate" in text
+    assert "Grid run: KV GB 1, 2; block size 8, 16" in text and "seeds 0, 1, 2, 3, 4" in text
     assert text.startswith("intro") and text.endswith("outro\n")

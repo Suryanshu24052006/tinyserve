@@ -77,7 +77,8 @@ def main_effects(agg: list[dict]) -> dict:
                 if a["kv_gb"] == kv:
                     levels[a[factor]].append(a["goodput_frac"])
             eff.setdefault(factor, {})[str(kv)] = {
-                str(lv): sum(v) / len(v) for lv, v in sorted(levels.items())
+                f"{lv:g}" if isinstance(lv, float) else str(lv): sum(v) / len(v)
+                for lv, v in sorted(levels.items())
             }
     return eff
 
@@ -120,7 +121,7 @@ def plot(rows: list[dict], agg: list[dict], baseline: list[dict] | None, fig_dir
                     label="HF generate (no batching)")  # fmt: skip
         ax.set_title(f"KV cache = {kv:g} GB")
         ax.set_xlabel("arrival rate (req/s)")
-        ax.set_ylabel("goodput (share meeting TTFT<500ms & TPOT<50ms)")
+        ax.set_ylabel("goodput (share meeting both SLOs)")
         ax.set_xscale("log", base=2)
         ax.set_ylim(-0.02, 1.02)
         ax.grid(alpha=0.2)
@@ -139,6 +140,10 @@ def plot(rows: list[dict], agg: list[dict], baseline: list[dict] | None, fig_dir
         fig.colorbar(sc, label="arrival rate (req/s)")
         ax.set_xscale("log")
         ax.set_yscale("log")
+        for axis in (ax.xaxis, ax.yaxis):
+            axis.set_major_formatter(matplotlib.ticker.ScalarFormatter())
+            axis.set_minor_formatter(matplotlib.ticker.NullFormatter())
+            axis.set_major_locator(matplotlib.ticker.LogLocator(subs=(1, 2, 4)))
     ax.set_xlabel("λ·W (from arrivals and latencies)")
     ax.set_ylabel("L (time-averaged requests in system)")
     ax.set_title("Little's law check")
@@ -155,6 +160,10 @@ def run(results_dir: str | Path = "results", fig_dir: str | Path = "docs/figures
     baseline = load_rows(base_path) if base_path.exists() else None
     summary = {
         "num_runs": len(rows),
+        "grid": {
+            k: sorted({r[k] for r in rows if k in r})
+            for k in CONFIG + ("rate", "seed", "num_requests")
+        },
         "configs": agg,
         "best_per_rate": best_per_rate(agg),
         "main_effects": main_effects(agg),

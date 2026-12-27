@@ -8,6 +8,7 @@ stale or invented numbers.
 
 from __future__ import annotations
 
+import csv
 import json
 from pathlib import Path
 
@@ -20,6 +21,17 @@ def _load(path: Path):
 
 def _f(x, nd=1):
     return "–" if x is None or x != x else f"{x:.{nd}f}"
+
+
+def _grid(grid: dict) -> str:
+    names = {"kv_gb": "KV GB", "block_size": "block size", "budget": "token budget",
+             "preemption": "preemption", "rate": "arrival rate (req/s)", "seed": "seeds",
+             "num_requests": "requests per run"}  # fmt: skip
+    return "; ".join(
+        f"{names[k]} {', '.join(v if isinstance(v, str) else f'{v:g}' for v in vals)}"
+        for k, vals in grid.items()
+        if vals
+    )
 
 
 def render(results: Path) -> str:
@@ -66,6 +78,8 @@ def render(results: Path) -> str:
                    "`python scripts/analyze.py`._\n")  # fmt: skip
         return "\n".join(out)
     out.append(f"{s['num_runs']} runs. Mean ± 95% CI over seeds.\n")
+    if s.get("grid"):
+        out.append(f"Grid run: {_grid(s['grid'])}.\n")
     out.append("**Best configuration per arrival rate**\n")
     out.append(
         "| KV GB | rate (req/s) | block | budget | preemption | goodput | worst config | tied* |"
@@ -104,6 +118,18 @@ def render(results: Path) -> str:
         for b in s["baseline_hf"]:
             out.append(f"| {b['rate']:g} | {_f(b['goodput_frac'], 2)} | "
                        f"{_f(b['ttft_p99_ms'], 0)} | {_f(b['throughput_tok_s'], 0)} |")  # fmt: skip
+    check = results / "attention_path_check.csv"
+    if check.exists():
+        out.append("\n**Reference attention vs Triton attention inside the engine** "
+                   "(single runs)\n")  # fmt: skip
+        out.append("| attention | KV GB | rate | goodput | TTFT p99 (ms) | TPOT p50 (ms) |")
+        out.append("|---|---:|---:|---:|---:|---:|")
+        with check.open() as f:
+            for r in csv.DictReader(f):
+                out.append(f"| {r['attention']} | {float(r['kv_gb']):g} | {float(r['rate']):g} | "
+                           f"{_f(float(r['goodput_frac']), 2)} | "
+                           f"{_f(float(r['ttft_p99_ms']), 0)} | "
+                           f"{_f(float(r['tpot_p50_ms']))} |")  # fmt: skip
     return "\n".join(out)
 
 

@@ -1,0 +1,12 @@
+{
+  "peak_gbps": 172.76373266250607,
+  "peak_gflops": 26132.158315695313,
+  "gpu": {
+    "name": "NVIDIA GeForce RTX 4050 Laptop GPU",
+    "clocks.sm": "2685",
+    "clocks.mem": "8201",
+    "clocks.max.sm": "3105",
+    "temperature.gpu": "60",
+    "power.draw": "80.69"
+  }
+}
